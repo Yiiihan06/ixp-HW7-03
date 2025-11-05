@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Poison Glass Game</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            overflow: hidden;
+            font-family: 'Arial', sans-serif;
+            background: linear-gradient(to bottom, #0a0a2e, #16213e);
+            color: white;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+        }
+
+        /* Instructions Panel */
+        #instructions {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.7);
+            padding: 20px 40px;
+            border-radius: 10px;
+            text-align: center;
+            z-index: 100;
+            transition: opacity 0.3s;
+        }
+
+        #instructions p {
+            margin: 5px 0;
+            font-size: 16px;
+        }
+
+        /* View Indicator */
+        #view-indicator {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px 30px;
+            border-radius: 10px;
+            z-index: 100;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        /* Result Message */
+        #result-message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 5rem;
+            font-weight: bold;
+            text-align: center;
+            z-index: 200;
+            opacity: 0;
+            transition: opacity 0.5s;
+            pointer-events: none;
+        }
+
+        #result-message.death {
+            color: #ff0000;
+            animation: shake 0.5s infinite, pulse 1s infinite;
+        }
+
+        #result-message.success {
+            color: #00ff00;
+            animation: glow 1.5s infinite;
+        }
+
+        @keyframes shake {
+            0%, 100% { transform: translate(-50%, -50%) rotate(-3deg); }
+            50% { transform: translate(-50%, -50%) rotate(3deg); }
+        }
+
+        @keyframes pulse {
+            0%, 100% { transform: translate(-50%, -50%) scale(1); }
+            50% { transform: translate(-50%, -50%) scale(1.05); }
+        }
+
+        @keyframes glow {
+            0%, 100% { text-shadow: 0 0 30px #00ff00; }
+            50% { text-shadow: 0 0 60px #00ff00, 0 0 90px #00ff00; }
+        }
+
+        /* Restart Button */
+        #restart-button {
+            position: absolute;
+            bottom: 20%;
+            left: 50%;
+            transform: translateX(-50%);
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            font-size: 1.5rem;
+            padding: 15px 40px;
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            z-index: 200;
+            opacity: 0;
+            transition: opacity 0.3s, transform 0.3s, box-shadow 0.3s;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
+        }
+
+        #restart-button:hover {
+            transform: translateX(-50%) scale(1.05);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+        }
+
+        #restart-button.visible {
+            opacity: 1;
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+
+    <!-- UI Elements -->
+    <div id="instructions">
+        <p>🔍 Double-click glass to view liquid</p>
+        <p>🍷 Click glass to drink</p>
+        <p>One glass contains poison...</p>
+    </div>
+
+    <div id="view-indicator">
+        Viewing Liquid - Double-click to exit
+    </div>
+
+    <div id="result-message"></div>
+
+    <button id="restart-button">Play Again</button>
+
+    <!-- Three.js Library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // ============================================
+        // GAME STATE AND CONFIGURATION
+        // ============================================
+        let scene, camera, renderer;
+        let glasses = [];
+        let raycaster, mouse;
+        let isDragging = false;
+        let mouseDownTime = 0;
+        let lastClickTime = 0;
+        let cameraAngle = { horizontal: 0, vertical: 0.3 };
+        let targetCameraAngle = { horizontal: 0, vertical: 0.3 };
+        let cameraRadius = 10;
+        let gameState = 'outside'; // 'outside', 'inside', 'gameover'
+        let inspectedGlass = null;
+        let previousCameraAngle = { horizontal: 0, vertical: 0.3 };
+        let animatingDrink = false;
+        let selectedGlass = null;
+        let drinkProgress = 0;
+
+        // Audio context
+        let audioContext;
+
+        // ============================================
+        // INITIALIZATION
+        // ============================================
+        function init() {
+            // Create scene
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0a0a2e);
+
+            // Create camera
+            camera = new THREE.PerspectiveCamera(
+                50,
+                window.innerWidth / window.innerHeight,
+                0.1,
+                1000
+            );
+
+            // Create renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // Raycaster for mouse interactions
+            raycaster = new THREE.Raycaster();
+            mouse = new THREE.Vector2();
+
+            // Audio context
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+            // Setup lighting
+            setupLighting();
+
+            // Create glasses
+            createGlasses();
+
+            // Setup camera position
+            updateCameraPosition();
+
+            // Event listeners
+            setupEventListeners();
+
+            // Start animation loop
+            animate();
+        }
+
+        // ============================================
+        // LIGHTING SETUP
+        // ============================================
+        function setupLighting() {
+            // Ambient light for general illumination
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+            scene.add(ambientLight);
+
+            // Directional light with shadows
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
+            directionalLight.position.set(5, 10, 5);
+            directionalLight.castShadow = true;
+            directionalLight.shadow.camera.left = -10;
+            directionalLight.shadow.camera.right = 10;
+            directionalLight.shadow.camera.top = 10;
+            directionalLight.shadow.camera.bottom = -10;
+            scene.add(directionalLight);
+
+            // Colored point lights for each glass position
+            const redLight = new THREE.PointLight(0xff6b9d, 0.5, 5);
+            redLight.position.set(-3.5, 2, 0);
+            scene.add(redLight);
+
+            const greenLight = new THREE.PointLight(0x00ff88, 0.5, 5);
+            greenLight.position.set(0, 2, 0);
+            scene.add(greenLight);
+
+            const blueLight = new THREE.PointLight(0x4d94ff, 0.5, 5);
+            blueLight.position.set(3.5, 2, 0);
+            scene.add(blueLight);
+        }
+
+        // ============================================
+        // GLASS CREATION
+        // ============================================
+        function createWineGlassGeometry() {
+            // Define the 2D profile of a wine glass
+            const points = [];
+
+            // Base (bottom)
+            points.push(new THREE.Vector2(0, 0));
+            points.push(new THREE.Vector2(0.6, 0));
+            points.push(new THREE.Vector2(0.6, 0.1));
+
+            // Stem connection
+            points.push(new THREE.Vector2(0.15, 0.15));
+
+            // Stem
+            points.push(new THREE.Vector2(0.1, 0.2));
+            points.push(new THREE.Vector2(0.1, 1.2));
+
+            // Bowl bottom
+            points.push(new THREE.Vector2(0.15, 1.3));
+
+            // Bowl curves (tulip shape)
+            points.push(new THREE.Vector2(0.5, 1.6));
+            points.push(new THREE.Vector2(0.9, 2.2));
+            points.push(new THREE.Vector2(1.0, 2.8));
+            points.push(new THREE.Vector2(0.95, 3.2));
+
+            // Rim
+            points.push(new THREE.Vector2(0.85, 3.4));
+            points.push(new THREE.Vector2(0.82, 3.4));
+
+            // Create lathe geometry (rotate profile 360 degrees)
+            const geometry = new THREE.LatheGeometry(points, 64);
+            return geometry;
+        }
+
+        function createLiquidGeometry(glassGeometry) {
+            // Create liquid body (scaled down version of bowl interior)
+            const liquidPoints = [];
+
+            // Start from bottom of bowl
+            liquidPoints.push(new THREE.Vector2(0, 1.3));
+            liquidPoints.push(new THREE.Vector2(0.45, 1.6));
+            liquidPoints.push(new THREE.Vector2(0.82, 2.2));
+            liquidPoints.push(new THREE.Vector2(0.90, 2.6));
+
+            // Liquid surface level (60-70% fill)
+            liquidPoints.push(new THREE.Vector2(0.90, 2.65));
+            liquidPoints.push(new THREE.Vector2(0, 2.65));
+
+            const liquidBodyGeometry = new THREE.LatheGeometry(liquidPoints, 64);
+
+            // Create liquid surface (flat circle at top)
+            const liquidSurfaceGeometry = new THREE.CircleGeometry(0.90, 64);
+            liquidSurfaceGeometry.rotateX(-Math.PI / 2);
+            liquidSurfaceGeometry.translate(0, 2.65, 0);
+
+            return { body: liquidBodyGeometry, surface: liquidSurfaceGeometry };
+        }
+
+        function createGlass(position, liquidColor, name, frequency) {
+            const group = new THREE.Group();
+
+            // Glass material (transparent)
+            const glassMaterial = new THREE.MeshPhysicalMaterial({
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.25,
+                roughness: 0.1,
+                metalness: 0.1,
+                transmission: 0.9,
+                side: THREE.DoubleSide,
+                envMapIntensity: 1
+            });
+
+            // Create glass
+            const glassGeometry = createWineGlassGeometry();
+            const glassMesh = new THREE.Mesh(glassGeometry, glassMaterial);
+            glassMesh.castShadow = true;
+            glassMesh.receiveShadow = true;
+            group.add(glassMesh);
+
+            // Create liquid
+            const liquidGeometries = createLiquidGeometry(glassGeometry);
+
+            const liquidMaterial = new THREE.MeshPhongMaterial({
+                color: liquidColor,
+                transparent: true,
+                opacity: 0.85,
+                shininess: 100,
+                side: THREE.DoubleSide
+            });
+
+            const liquidBody = new THREE.Mesh(liquidGeometries.body, liquidMaterial);
+            group.add(liquidBody);
+
+            const liquidSurfaceMaterial = new THREE.MeshPhongMaterial({
+                color: liquidColor,
+                transparent: true,
+                opacity: 0.75,
+                shininess: 150,
+                side: THREE.DoubleSide
+            });
+
+            const liquidSurface = new THREE.Mesh(liquidGeometries.surface, liquidSurfaceMaterial);
+            group.add(liquidSurface);
+
+            // Position the group
+            group.position.set(position, 0, 0);
+
+            // Add to scene
+            scene.add(group);
+
+            // Store glass data
+            const glassData = {
+                group: group,
+                mesh: glassMesh,
+                liquidBody: liquidBody,
+                liquidSurface: liquidSurface,
+                name: name,
+                frequency: frequency,
+                isPoisoned: false,
+                originalRotation: { x: 0, z: 0 }
+            };
+
+            glasses.push(glassData);
+            return glassData;
+        }
+
+        function createGlasses() {
+            // Create three glasses with different colored liquids
+            createGlass(-3.5, 0xff6b9d, "Red Wine", 350);
+            createGlass(0, 0x00ff88, "Green Potion", 550);
+            createGlass(3.5, 0x4d94ff, "Blue Elixir", 750);
+
+            // Randomly assign poison to one glass
+            const poisonIndex = Math.floor(Math.random() * 3);
+            glasses[poisonIndex].isPoisoned = true;
+            console.log(`Glass ${poisonIndex + 1} (${glasses[poisonIndex].name}) is poisoned`);
+        }
+
+        // ============================================
+        // CAMERA CONTROL
+        // ============================================
+        function updateCameraPosition() {
+            const horizontal = targetCameraAngle.horizontal;
+            const vertical = Math.max(-0.7, Math.min(0.7, targetCameraAngle.vertical));
+
+            const x = Math.cos(horizontal) * Math.cos(vertical) * cameraRadius;
+            const y = Math.sin(vertical) * cameraRadius + 2;
+            const z = Math.sin(horizontal) * Math.cos(vertical) * cameraRadius;
+
+            // Smooth interpolation
+            camera.position.x += (x - camera.position.x) * 0.1;
+            camera.position.y += (y - camera.position.y) * 0.1;
+            camera.position.z += (z - camera.position.z) * 0.1;
+
+            camera.lookAt(0, 2, 0);
+        }
+
+        function moveCameraToTopView(glass) {
+            const targetPos = glass.group.position.clone();
+            targetPos.y = 6.5;
+
+            const startPos = camera.position.clone();
+            const startTime = Date.now();
+            const duration = 1000; // 1 second
+
+            function animateCamera() {
+                const elapsed = Date.now() - startTime;
+                const progress = Math.min(elapsed / duration, 1);
+
+                camera.position.lerpVectors(startPos, targetPos, progress);
+                camera.lookAt(glass.group.position.x, 2.65, glass.group.position.z);
+
+                if (progress < 1) {
+                    requestAnimationFrame(animateCamera);
+                }
+            }
+
+            animateCamera();
+        }
+
+        function moveCameraToOutsideView() {
+            const targetAngle = previousCameraAngle;
+            const horizontal = targetAngle.horizontal;
+            const vertical = targetAngle.vertical;
+
+            const targetX = Math.cos(horizontal) * Math.cos(vertical) * cameraRadius;
+            const targetY = Math.sin(vertical) * cameraRadius + 2;
+            const targetZ = Math.sin(horizontal) * Math.cos(vertical) * cameraRadius;
+
+            const startPos = camera.position.clone();
+            const endPos = new THREE.Vector3(targetX, targetY, targetZ);
+            const startTime = Date.now();
+            const duration = 1000;
+
+            function animateCamera() {
+                const elapsed = Date.now() - startTime;
+                const progress = Math.min(elapsed / duration, 1);
+
+                camera.position.lerpVectors(startPos, endPos, progress);
+                camera.lookAt(0, 2, 0);
+
+                if (progress < 1) {
+                    requestAnimationFrame(animateCamera);
+                }
+            }
+
+            animateCamera();
+        }
+
+        // ============================================
+        // AUDIO SYSTEM
+        // ============================================
+        function playGlassSound(frequency) {
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+
+            oscillator.frequency.value = frequency;
+            oscillator.type = 'sine';
+
+            // Volume envelope
+            gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.8);
+
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + 0.8);
+        }
+
+        // ============================================
+        // INTERACTION HANDLING
+        // ============================================
+        function setupEventListeners() {
+            // Mouse events
+            renderer.domElement.addEventListener('mousedown', onMouseDown);
+            renderer.domElement.addEventListener('mousemove', onMouseMove);
+            renderer.domElement.addEventListener('mouseup', onMouseUp);
+            window.addEventListener('resize', onWindowResize);
+
+            // Restart button
+            document.getElementById('restart-button').addEventListener('click', () => {
+                location.reload();
+            });
+        }
+
+        function onMouseDown(event) {
+            isDragging = false;
+            mouseDownTime = Date.now();
+        }
+
+        function onMouseMove(event) {
+            if (event.buttons === 1 && gameState === 'outside') {
+                isDragging = true;
+
+                targetCameraAngle.horizontal -= event.movementX * 0.01;
+                targetCameraAngle.vertical += event.movementY * 0.01;
+            }
+
+            // Update mouse position for raycasting
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+        }
+
+        function onMouseUp(event) {
+            const clickDuration = Date.now() - mouseDownTime;
+
+            if (clickDuration < 200 && !isDragging) {
+                handleClick(event);
+            }
+        }
+
+        function handleClick(event) {
+            const now = Date.now();
+            const timeSinceLastClick = now - lastClickTime;
+
+            // Update raycaster
+            raycaster.setFromCamera(mouse, camera);
+
+            if (gameState === 'outside') {
+                // Check for glass intersection
+                const glassObjects = glasses.map(g => g.mesh);
+                const intersects = raycaster.intersectObjects(glassObjects);
+
+                if (intersects.length > 0) {
+                    const clickedGlass = glasses.find(g => g.mesh === intersects[0].object);
+
+                    if (timeSinceLastClick < 250) {
+                        // Double click - inspect glass
+                        handleDoubleClick(clickedGlass);
+                        lastClickTime = 0;
+                    } else {
+                        // Single click - drink glass
+                        lastClickTime = now;
+                        setTimeout(() => {
+                            if (lastClickTime !== 0) {
+                                handleSingleClick(clickedGlass);
+                                lastClickTime = 0;
+                            }
+                        }, 250);
+                    }
+                }
+            } else if (gameState === 'inside') {
+                // Double click anywhere to exit inside view
+                if (timeSinceLastClick < 250) {
+                    exitInspectionView();
+                    lastClickTime = 0;
+                } else {
+                    lastClickTime = now;
+                    setTimeout(() => {
+                        if (lastClickTime !== 0 && gameState === 'inside') {
+                            exitInspectionView();
+                            lastClickTime = 0;
+                        }
+                    }, 250);
+                }
+            }
+        }
+
+        function handleDoubleClick(glass) {
+            if (gameState !== 'outside' || animatingDrink) return;
+
+            console.log('Inspecting glass:', glass.name);
+            gameState = 'inside';
+            inspectedGlass = glass;
+            previousCameraAngle = { ...targetCameraAngle };
+
+            // Move camera to top view
+            moveCameraToTopView(glass);
+
+            // Play sound
+            playGlassSound(glass.frequency);
+
+            // Show view indicator
+            document.getElementById('view-indicator').style.opacity = '1';
+        }
+
+        function exitInspectionView() {
+            if (gameState !== 'inside') return;
+
+            console.log('Exiting inspection view');
+            gameState = 'outside';
+            inspectedGlass = null;
+
+            // Move camera back
+            moveCameraToOutsideView();
+
+            // Hide view indicator
+            document.getElementById('view-indicator').style.opacity = '0';
+        }
+
+        function handleSingleClick(glass) {
+            if (gameState !== 'outside' || animatingDrink) return;
+
+            console.log('Drinking from glass:', glass.name);
+            gameState = 'gameover';
+            selectedGlass = glass;
+            animatingDrink = true;
+            drinkProgress = 0;
+
+            // Hide instructions
+            document.getElementById('instructions').style.opacity = '0';
+
+            // Start drinking animation
+            animateDrinking();
+        }
+
+        // ============================================
+        // DRINKING ANIMATION AND GAME OVER
+        // ============================================
+        function animateDrinking() {
+            const duration = 1200; // 1.2 seconds
+            const startTime = Date.now();
+
+            function animate() {
+                const elapsed = Date.now() - startTime;
+                drinkProgress = Math.min(elapsed / duration, 1);
+
+                // Tilt glass forward
+                const tiltAngle = drinkProgress * (Math.PI / 4); // 45 degrees
+                selectedGlass.group.rotation.z = tiltAngle;
+
+                // Slight lift
+                selectedGlass.group.position.y = Math.sin(drinkProgress * Math.PI) * 0.3;
+
+                if (drinkProgress < 1) {
+                    requestAnimationFrame(animate);
+                } else {
+                    // Animation complete, show result
+                    setTimeout(() => {
+                        showResult();
+                    }, 300);
+                }
+            }
+
+            animate();
+        }
+
+        function showResult() {
+            const resultMessage = document.getElementById('result-message');
+            const restartButton = document.getElementById('restart-button');
+
+            if (selectedGlass.isPoisoned) {
+                // Death
+                resultMessage.textContent = '☠️ YOU DIED! ☠️';
+                resultMessage.className = 'death';
+            } else {
+                // Success
+                resultMessage.textContent = '✨ YOU ARE LUCKY! ✨';
+                resultMessage.className = 'success';
+            }
+
+            resultMessage.style.opacity = '1';
+
+            // Show restart button after delay
+            setTimeout(() => {
+                restartButton.classList.add('visible');
+            }, 1500);
+        }
+
+        // ============================================
+        // WINDOW RESIZE
+        // ============================================
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // ============================================
+        // ANIMATION LOOP
+        // ============================================
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Update camera position (smooth interpolation)
+            if (gameState === 'outside' && !animatingDrink) {
+                updateCameraPosition();
+            }
+
+            // Subtle glass rotation for idle animation
+            if (!animatingDrink) {
+                glasses.forEach((glass, index) => {
+                    glass.group.rotation.y = Math.sin(Date.now() * 0.0003 + index) * 0.05;
+                });
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // ============================================
+        // START GAME
+        // ============================================
+        init();
+    </script>
+</body>
+</html>
